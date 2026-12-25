@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Miniature lift control</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<header class="plate" id="top">
+  <h1>Miniature lift</h1>
+  <nav aria-label="Pages">
+    <a href="#run" id="nav-run">Run</a>
+    <a href="#setup" id="nav-setup">Set-up</a>
+  </nav>
+  <p id="link" class="link" role="status">Connecting</p>
+  <button type="button" id="theme" class="quiet">Dark colours</button>
+  <button type="button" id="stop" class="stop" title="Keyboard: Esc">Stop</button>
+</header>
+
+<div class="now">
+  <p id="state" class="state" role="status">Connecting to the lift</p>
+  <dl class="readout">
+    <div><dt>Height</dt><dd id="r-height">-</dd></div>
+    <div><dt>PID error</dt><dd id="r-error">-</dd></div>
+    <div><dt>Speed</dt><dd id="r-speed">-</dd></div>
+    <div><dt>Motor</dt><dd id="r-duty">-</dd></div>
+  </dl>
+</div>
+
+<div id="fault" class="message fault" role="alert" hidden>
+  <div>
+    <h2 id="fault-title"></h2>
+    <p id="fault-text"></p>
+  </div>
+  <button type="button" id="fault-reset">Reset fault</button>
+</div>
+<div id="notice" class="message" role="status" hidden>
+  <p id="notice-text"></p>
+  <button type="button" id="notice-close" class="quiet">Close</button>
+</div>
+
+<main>
+
+<div id="run" class="page">
+  <section class="graphs" aria-labelledby="h-height">
+    <div class="graph-head">
+      <h2 id="h-height">Cabin height</h2>
+      <ul class="legend">
+        <li><i class="key cabin"></i>Cabin</li>
+        <li><i class="key target"></i>Target</li>
+      </ul>
+      <label class="inline">Show last
+        <select id="window">
+          <option value="10">10 s</option>
+          <option value="20">20 s</option>
+          <option value="60">60 s</option>
+        </select>
+      </label>
+      <button type="button" id="pause" aria-pressed="false">Pause graphs</button>
+    </div>
+
+    <div class="recorder">
+      <div class="plot-box" id="height-box">
+        <canvas id="height" tabindex="0" role="img" aria-label="Cabin height and target over time. Use the left and right arrow keys to read values."></canvas>
+        <p id="height-empty" class="empty">Connecting to the lift</p>
+      </div>
+      <svg id="shaft" class="shaft" aria-hidden="true"></svg>
+      <div id="calls" class="calls" role="group" aria-label="Call the lift">
+        <button type="button" class="call" data-floor="3"><b>3</b><span></span></button>
+        <button type="button" class="call" data-floor="2"><b>2</b><span></span></button>
+        <button type="button" class="call" data-floor="1"><b>1</b><span></span></button>
+      </div>
+    </div>
+
+    <p id="estimate" class="hint" hidden>Heights are estimates. Enter the real travel in <a href="#setup">Set-up, step 4</a>.</p>
+
+    <h2 id="h-terms">What the controller adds up</h2>
+    <div class="terms">
+      <ul class="legend stacked">
+        <li><i class="key p"></i>P <output id="v-p"></output></li>
+        <li><i class="key i"></i>I <output id="v-i"></output></li>
+        <li><i class="key d"></i>D <output id="v-d"></output></li>
+        <li><i class="key out"></i>Motor <output id="v-out"></output></li>
+      </ul>
+      <div class="plot-box">
+        <canvas id="terms" tabindex="0" role="img" aria-label="P, I and D terms and motor power over time. Use the left and right arrow keys to read values."></canvas>
+      </div>
+    </div>
+    <p class="hint">Motor power is P + I + D, held between the power limits. Far from the target the P term alone can run off this scale. Point at the graph to read its real value.</p>
+    <p class="hint keys">Keyboard: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> call a level, <kbd>Esc</kbd> stops.</p>
+  </section>
+
+  <section class="plate box" aria-labelledby="h-gains">
+    <h2 id="h-gains">PID gains</h2>
+    <div class="gain" data-gain="kp">
+      <label for="kp"><i class="key p"></i>Kp</label>
+      <span class="number"><input id="kp" type="number" inputmode="decimal" min="0" max="100" step="any"> %/mm</span>
+      <input type="range" min="0" max="1000" aria-label="Kp slider">
+      <p>Pushes harder the further the cabin is from its target.</p>
+    </div>
+    <div class="gain" data-gain="ki">
+      <label for="ki"><i class="key i"></i>Ki</label>
+      <span class="number"><input id="ki" type="number" inputmode="decimal" min="0" max="500" step="any"> %/(mm&middot;s)</span>
+      <input type="range" min="0" max="1000" aria-label="Ki slider">
+      <p>Builds up while an error remains, until it beats friction and weight.</p>
+      <label class="switch"><input type="checkbox" checked> Use the I term</label>
+    </div>
+    <div class="gain" data-gain="kd">
+      <label for="kd"><i class="key d"></i>Kd</label>
+      <span class="number"><input id="kd" type="number" inputmode="decimal" min="0" max="20" step="any"> %&middot;s/mm</span>
+      <input type="range" min="0" max="1000" aria-label="Kd slider">
+      <p>Pulls back while the cabin is moving fast, which limits overshoot.</p>
+      <label class="switch"><input type="checkbox" checked> Use the D term</label>
+    </div>
+
+    <h2>Target</h2>
+    <fieldset class="choice">
+      <legend class="sr">How the target moves</legend>
+      <label><input type="radio" name="mode" value="step"><span>Step</span></label>
+      <label><input type="radio" name="mode" value="smooth"><span>Smooth</span></label>
+    </fieldset>
+    <p id="mode-text"></p>
+    <div class="fields">
+      <label class="smooth-only">Top speed <span class="number"><input id="speed" type="number" inputmode="decimal" min="5" max="500" step="any"> mm/s</span></label>
+      <label class="smooth-only">Acceleration <span class="number"><input id="accel" type="number" inputmode="decimal" min="10" max="5000" step="any"> mm/s²</span></label>
+      <label>Power limit <span class="number"><input id="maxDuty" type="number" inputmode="numeric" min="20" max="100" step="any"> %</span></label>
+    </div>
+
+    <h2>Auto-tune</h2>
+    <p>Rocks the cabin a few millimetres, halfway between two levels, and works out gains from the way it swings.</p>
+    <div class="fields">
+      <label>Test power <span class="number"><input id="tune-duty" type="number" inputmode="numeric" min="20" max="100" step="any" value="50"> %</span></label>
+    </div>
+    <button type="button" id="tune" class="main">Auto-tune now</button>
+    <p id="tune-why" class="hint"></p>
+    <div id="tune-progress" hidden>
+      <progress id="tune-bar" max="6" value="0" aria-label="Auto-tune progress"></progress>
+      <p id="tune-step"></p>
+    </div>
+    <div id="tune-result" hidden>
+      <p id="tune-found"></p>
+      <ul id="tune-rules" class="rules"></ul>
+    </div>
+  </section>
+
+  <section class="moves" aria-labelledby="h-moves">
+    <div class="graph-head">
+      <h2 id="h-moves">Compare moves</h2>
+      <button type="button" id="moves-clear" disabled>Clear list</button>
+    </div>
+    <p id="moves-empty" class="empty-note">No moves yet. Call a level and its response appears here, so you can change a gain, call again and compare.</p>
+    <div id="moves-body" hidden>
+      <div class="plot-box" id="compare-box">
+        <canvas id="compare" tabindex="0" role="img" aria-label="Selected moves as a share of the distance to travel. Use the left and right arrow keys to read values."></canvas>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Show</th><th scope="col">Move</th><th scope="col">Gains Kp / Ki / Kd</th>
+            <th scope="col">Rise time</th><th scope="col">Overshoot</th><th scope="col">Settling time</th>
+            <th scope="col">Final error</th><th scope="col">Data</th>
+          </tr>
+        </thead>
+        <tbody id="moves-rows"></tbody>
+      </table>
+      <p class="hint">Rise time is from 10% to 90% of the distance. Settling time is until the cabin stays within 2% of it. Up to three moves can be shown together.</p>
+    </div>
+  </section>
+</div>
+
+<div id="setup" class="page" hidden>
+  <ol class="steps">
+    <li>
+      <h2>Check the switches and buttons</h2>
+      <p>Press each one by hand. A broken wire looks the same as a switch nobody is pressing, so trust only the ones that have reacted.</p>
+      <ul id="inputs" class="inputs"></ul>
+      <p id="lcd"></p>
+    </li>
+    <li>
+      <h2>Check the motor and encoder</h2>
+      <p>For the first test, take the cabin off the cable. Then &ldquo;up&rdquo; means the cable winds in. Hold a button to run the motor. It stops when you let go.</p>
+      <div class="fields">
+        <label>Motor power <span class="number"><input id="jog-duty" type="number" inputmode="numeric" min="10" max="60" step="any" value="30"> %</span></label>
+      </div>
+      <div class="hold">
+        <button type="button" data-jog="1">Hold to run up</button>
+        <button type="button" data-jog="-1">Hold to run down</button>
+      </div>
+      <p>Encoder count: <output id="counts">-</output></p>
+      <fieldset id="jog-ask" hidden>
+        <legend id="jog-question"></legend>
+        <div class="hold">
+          <button type="button" data-went="1">Up</button>
+          <button type="button" data-went="-1">Down</button>
+          <button type="button" data-went="0">It did not move</button>
+        </div>
+      </fieldset>
+      <p id="jog-result" role="status"></p>
+      <label class="switch"><input type="checkbox" id="invert-motor"> Motor direction reversed</label>
+      <label class="switch"><input type="checkbox" id="invert-encoder"> Encoder direction reversed</label>
+    </li>
+    <li>
+      <h2>Learn the levels</h2>
+      <p>The cabin moves slowly down to level 1, then up past level 2 to level 3, and measures where each switch closes. Any button on the lift stops it.</p>
+      <button type="button" id="learn" class="main">Learn the levels</button>
+      <p id="learned"></p>
+    </li>
+    <li>
+      <h2>Enter the real travel</h2>
+      <p>Measure how far the cabin floor moves between its parked positions at level 1 and level 3. Until then every height is an estimate.</p>
+      <form id="travel-form" class="fields">
+        <label>Travel, level 1 to 3 <span class="number"><input id="travel" type="number" inputmode="decimal" min="50" max="2000" step="any" required> mm</span></label>
+        <button type="submit" class="main">Save travel</button>
+      </form>
+      <p id="travel-state"></p>
+    </li>
+    <li>
+      <h2>Tune it</h2>
+      <p>Call a level so the cabin finds its position, then use Auto-tune on the <a href="#run">Run page</a>. Repeat it after changing the cabin weight, the cable or the travel.</p>
+    </li>
+  </ol>
+</div>
+
+</main>
+<div id="tip" class="tip" hidden></div>
+</body>
+</html>
