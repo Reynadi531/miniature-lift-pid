@@ -51,6 +51,18 @@ pio test -e native     # test the control logic on this computer, no ESP32 neede
 
 The page is part of the firmware, so one upload installs everything. Keep the cabin clear of the frame while flashing, because the motor driver pins are not held LOW at that moment.
 
+### Ready-made firmware
+
+GitHub Actions tests and builds the firmware on every push to `main` and every pull request. To flash it without PlatformIO, use [Espressif's web flasher](https://espressif.github.io/esptool-js/) or `esptool`, and follow the **[flashing guide](docs/flashing.md)**.
+
+- **Latest build:** open a run on the [Actions page](https://github.com/Reynadi531/miniature-lift-pid/actions/workflows/firmware.yml) and download its artifact. This needs a GitHub login.
+- **Releases:** pushing a tag that starts with `v` also publishes the files on the [Releases page](https://github.com/Reynadi531/miniature-lift-pid/releases).
+
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ## First run
 
 1. Join the Wi-Fi network **MiniLift**, password `minilift`. It has no internet access, so choose to stay connected if your phone asks.
