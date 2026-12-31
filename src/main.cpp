@@ -29,6 +29,6 @@ void loop() {
   const ControlLoop::Snapshot now = control.snapshot();
   store.poll(now.settings, now.status);
   display.poll(now.status, now.settings);
-  panel.poll(now, display.address());
+  panel.poll(display.address());
   delay(5);
 }

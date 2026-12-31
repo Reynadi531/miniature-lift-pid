@@ -79,6 +79,10 @@ LcdText lcdText(const Status& s, const Settings& settings, const char* ssid,
       snprintf(top, sizeof top, "Motor test %+d%%", duty);
       snprintf(bottom, sizeof bottom, "count %ld", static_cast<long>(s.counts));
       break;
+    case State::MotorTest:
+      snprintf(top, sizeof top, "Motor test %+d%%", duty);
+      snprintf(bottom, sizeof bottom, "Any button=stop");
+      break;
     case State::Fault:
       snprintf(top, sizeof top, "%s", faultLine(s.fault));
       snprintf(bottom, sizeof bottom, "Any button=reset");

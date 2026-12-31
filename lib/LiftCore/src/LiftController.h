@@ -29,7 +29,8 @@ struct Status {
   float floorMm[kFloorCount] = {};
   float countsPerMm = 1.0f;
 
-  uint32_t moveId = 0;  // changes on every floor call that starts a move
+  uint32_t moveId = 0;  // changes on every floor call or motor test that starts
+  bool openLoop = false;  // moveId is a motor test, so the PID is not involved
   float moveFrom = 0.0f;
   float moveTo = 0.0f;
 
@@ -56,12 +57,18 @@ class LiftController {
   // Runs the motor directly for a wiring check. Must be repeated within
   // kJogTimeoutS or the motor stops.
   void jog(float duty);
+  // Runs the motor up at a fixed duty, without the PID, to measure its speed and
+  // time constant. With the cabin on the cable the run ends below level 3.
+  void testMotor(float duty, bool cabinOn);
+  // Raises the duty slowly from zero until the motor starts to turn.
+  void findDeadZone(bool cabinOn);
   void clearFault();
 
   void setGains(const Gains& gains);
   void setMotion(MoveMode mode, float speedMmS, float accelMmS2, float maxDuty);
   void setTravel(float mm);
   void setWiring(bool invertMotor, bool invertEncoder);
+  void setDisplay(bool upsideDown, bool backlight);
 
   const Settings& settings() const { return settings_; }
   const Status& status() const { return status_; }
@@ -74,6 +81,7 @@ class LiftController {
   static constexpr float kArriveToleranceMm = 1.0f;
   static constexpr float kMoveTimeoutS = 20.0f;
   static constexpr float kJogTimeoutS = 0.4f;
+  static constexpr float kMotorTestS = 5.0f;
   // Used until the learning run has measured the real value. Matches 11 pulses
   // per motor turn, a 1:30 gearbox and a 30 mm drum.
   static constexpr float kAssumedCountsPerMm = 14.0f;
@@ -92,6 +100,7 @@ class LiftController {
 
   bool ready();
   void beginMove(int floor);
+  void beginMotorTest(float duty, bool ramp, bool cabinOn);
   void beginSeek(State state);
   void reachedBottom();
   void reachedTop();
@@ -102,6 +111,7 @@ class LiftController {
   float tickTuneApproach();
   float tickTune();
   float tickJog();
+  float tickMotorTest();
 
   float seekSpeed() const;
   float slowDrive(float speedMmS);
@@ -147,6 +157,11 @@ class LiftController {
 
   float jogDuty_ = 0.0f;
   float jogAge_ = 0.0f;
+
+  float testDuty_ = 0.0f;
+  bool testRamp_ = false;
+  bool testCabinOn_ = false;
+  bool testLimits_[kFloorCount] = {};  // switches as they were at the start
 
   float watchTime_ = 0.0f;
   float watchStart_ = 0.0f;

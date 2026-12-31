@@ -59,6 +59,7 @@ function dropped() {
   }
   online = false;
   releaseJog();
+  giveUpWaiting("The connection was lost, so the motor test stopped.");
   render();
 }
 
@@ -91,6 +92,7 @@ function receive(message) {
       return;
   }
   online = config !== null && live !== null;
+  checkWaiting();
   render();
 }
 
@@ -152,7 +154,7 @@ function noticeText(code) {
     case "homeFirst": return "Call any level first, so the lift knows where the cabin is.";
     case "busy": return "Wait for the current run to finish, or press Stop.";
     case "clearFaultFirst": return "Reset the fault first.";
-    case "homeDone": return "Level 1 found.";
+    case "homeDone": return testing ? "" : "Level 1 found.";
     case "learnDone": return "Levels learned. The lift is ready to take calls.";
     case "moveTimedOut":
       return `Stopped after 20 s, ${number(Math.abs(live.move.to - live.pos), 1)} mm from the level. ` +
@@ -161,6 +163,10 @@ function noticeText(code) {
     case "tuneNoOscillation": return "Auto-tune found no steady swing. Try again with more test power.";
     case "tuneDrifted": return "Auto-tune stopped because the cabin swung too far from the middle. Try a different test power.";
     case "relearnNeeded": return "Direction changed. Learn the levels again, in Set-up, step 3.";
+    case "cabinStillOn":
+      return "A level switch shows that the cabin is still on the cable. Take it off, or choose 0 g or 100 g.";
+    case "deadZoneNotFound":
+      return "The motor did not start by 50% power. Check the 12 V supply and its fuse, the motor wires and the encoder wires.";
   }
   return "";
 }
@@ -195,6 +201,7 @@ function stateText() {
     case "tuneApproach": return "Moving to the test height";
     case "tuning": return `Auto-tuning, swing ${live.tuneCycle + 1}`;
     case "jogging": return "Motor check running";
+    case "motorTest": return "Motor test running";
     case "fault": return "Stopped by a fault";
   }
   return "";
@@ -202,10 +209,10 @@ function stateText() {
 
 // ----------------------------------------------------------------- render
 
-const BUSY = ["homing", "learning", "moving", "tuneApproach", "tuning", "jogging"];
+const BUSY = ["homing", "learning", "moving", "tuneApproach", "tuning", "jogging", "motorTest"];
 
 function render() {
-  const busy = online && BUSY.includes(live.state);
+  const busy = online && (testing !== null || BUSY.includes(live.state));
   const fault = online && live.state === "fault";
   const learned = online && config.learned;
   const homed = learned && live.homed;
@@ -229,7 +236,8 @@ function render() {
     setText($("fault-text"), text);
   }
 
-  renderCalls(learned && !fault && !["learning", "tuneApproach", "tuning", "jogging"].includes(live.state));
+  renderCalls(learned && !fault && !testing &&
+    !["learning", "tuneApproach", "tuning", "jogging", "motorTest"].includes(live.state));
   renderHeightHint(learned, homed);
 
   const last = samples[samples.length - 1];
@@ -246,6 +254,7 @@ function render() {
   }
   renderTune(learned, homed, busy, fault);
   renderSetup(busy, fault);
+  renderBench(learned, busy, fault);
 }
 
 function renderCalls(enabled) {
@@ -401,6 +410,8 @@ function showConfig() {
   }
   $("invert-motor").checked = config.invertMotor;
   $("invert-encoder").checked = config.invertEncoder;
+  $("lcd-turned").checked = config.displayUpsideDown;
+  $("lcd-light").checked = config.displayBacklight;
   if (!config.learned && !location.hash) location.hash = "#setup";
   drawShaft();
 }
@@ -497,8 +508,9 @@ function renderSetup(busy, fault) {
     setText(input.item.children[2], !online ? "No connection" : works ? `Works, ${now} now` : `Not tested, ${now} now`);
   }
   setText($("lcd"), !online ? ""
-    : live.lcd ? `Display found at address 0x${live.lcd.toString(16).toUpperCase()}. If it stays blank, turn the contrast screw on its back.`
+    : live.lcd ? `Display found at address 0x${live.lcd.toString(16).toUpperCase()}. Set its contrast with the small screw on its back. If it stays blank, turn that screw first.`
     : "No display found on GPIO 21 and 22. The lift works without it. This line changes when one answers.");
+  $("lcd-turned").disabled = $("lcd-light").disabled = !online;
 
   setText($("counts"), online ? number(live.counts) : "-");
   const free = online && !fault && (!busy || live.state === "jogging");
@@ -513,6 +525,10 @@ function renderSetup(busy, fault) {
   setText($("travel-state"), !online ? "" : config.travelMeasured
     ? `Using your measurement of ${config.travel} mm.`
     : `Not measured yet. Assuming ${config.travel} mm.`);
+}
+
+for (const id of ["lcd-turned", "lcd-light"]) {
+  $(id).onchange = () => send({ cmd: "display", upsideDown: $("lcd-turned").checked, backlight: $("lcd-light").checked });
 }
 
 $("learn").onclick = () => send({ cmd: "learn" });
@@ -615,11 +631,16 @@ document.addEventListener("visibilitychange", () => document.hidden && releaseJo
 // ------------------------------------------------------- calls, stop, pages
 
 all(".call").forEach((button) => (button.onclick = () => send({ cmd: "goto", floor: Number(button.dataset.floor) })));
-$("stop").onclick = () => send({ cmd: "stop" });
+$("stop").onclick = stopLift;
+
+function stopLift() {
+  send({ cmd: "stop" });
+  giveUpWaiting("Motor test stopped.");
+}
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    send({ cmd: "stop" });
+    stopLift();
     return;
   }
   const typing = event.target.closest?.("input, select");
@@ -629,12 +650,11 @@ document.addEventListener("keydown", (event) => {
 });
 
 function showPage() {
-  const setup = location.hash === "#setup";
-  $("run").hidden = setup;
-  $("setup").hidden = !setup;
-  for (const [id, current] of [["nav-run", !setup], ["nav-setup", setup]]) {
-    if (current) $(id).setAttribute("aria-current", "page");
-    else $(id).removeAttribute("aria-current");
+  const page = ["report", "setup"].find((id) => location.hash === `#${id}`) || "run";
+  for (const id of ["run", "report", "setup"]) {
+    $(id).hidden = id !== page;
+    if (id === page) $(`nav-${id}`).setAttribute("aria-current", "page");
+    else $(`nav-${id}`).removeAttribute("aria-current");
   }
   scrollTo(0, 0);
 }
@@ -1024,12 +1044,16 @@ function record(batch) {
     if (!recording) {
       const fresh = samples.length > 0 || s !== batch[0];
       const known = live.move.id === s.move;
-      if (!fresh || !known || Math.abs(live.move.to - live.move.from) < 5) {
+      const { from, to, openLoop } = live.move;
+      // A motor test started on another device is not this page's to record.
+      const wanted = openLoop ? testing !== null : Math.abs(to - from) >= 5;
+      if (!fresh || !known || !wanted) {
         skipMove = s.move;
         continue;
       }
+      // The lift takes the first sample of a run on its first tick.
       recording = {
-        id: s.move, from: live.move.from, to: live.move.to, start: s.t - 0.02,
+        id: s.move, from, to, openLoop, start: s.t, load: cabinLoad,
         level: live.target, kp: config.kp, ki: config.ki, kd: config.kd, mode: config.mode,
         samples: [],
       };
@@ -1042,9 +1066,14 @@ function finishMove() {
   const move = recording;
   recording = null;
   skipMove = move.id; // the PID may wake up again to correct a push
+  if (move.openLoop) {
+    testRun = move;
+    return;
+  }
   if (move.samples.length < 5) return;
   move.level = config.floors.reduce((best, mm, i) =>
     Math.abs(mm - move.to) < Math.abs(config.floors[best] - move.to) ? i : best, 0) + 1;
+  move.fromLevel = config.floors.findIndex((mm) => Math.abs(mm - move.from) < 5) + 1; // 0 = between levels
   Object.assign(move, measure(move));
   move.slot = freeSlot();
   moves.unshift(move);
@@ -1066,10 +1095,15 @@ function measure(move) {
     if (Math.abs(value - 1) > 0.02) outside = index;
   });
   const settled = outside < share.length - 1;
+  const highest = Math.max(...share);
+  const overshoot = Math.max(0, highest - 1) * Math.abs(distance);
   return {
     share,
+    delay: reach(0.5),
     rise: late === null ? null : late - early,
-    overshoot: Math.max(0, Math.max(...share) - 1) * Math.abs(distance),
+    overshoot,
+    // Without an overshoot worth showing there is no peak, only noise.
+    peak: overshoot < 0.05 ? null : move.samples[share.indexOf(highest)].t,
     settle: settled ? move.samples[outside + 1].t : null,
     error: move.to - move.samples[move.samples.length - 1].y,
   };
@@ -1122,13 +1156,14 @@ function showMoves() {
 
     const up = move.to > move.from;
     cell("Show", pick);
-    cell("Move", `${move.id}: ${up ? "up" : "down"} to level ${move.level}, ${move.mode}`);
+    cell("Move", `${move.id}: ${up ? "up" : "down"} to level ${move.level}, ${move.mode}, ${move.load} g`);
     cell("Gains Kp / Ki / Kd", [move.kp, move.ki, move.kd].map(gainText).join(" / "));
     cell("Rise time", seconds(move.rise, "not reached"));
     cell("Overshoot", `${move.overshoot.toFixed(1)} mm`);
     cell("Settling time", seconds(move.settle, "did not settle"));
     cell("Final error", `${number(move.error, 1)} mm`);
     cell("Data", save);
+    cell("Report", reportPicker(move));
     return row;
   }));
   drawCompare();
@@ -1187,17 +1222,529 @@ $("moves-clear").onclick = () => {
   showMoves();
 };
 
+let cabinLoad = store("lift.load") || 0; // grams, written down with each move
+$("load").value = cabinLoad;
+$("load").onchange = () => {
+  const grams = readField($("load"), "Load");
+  if (grams === null) return;
+  cabinLoad = grams;
+  store("lift.load", grams);
+};
+
+// Slope through the neighbouring samples. The lift's own speed value is
+// filtered, which would make every time constant look longer.
+function speedAt(list, i) {
+  const slope = (a, b) => (list[b].y - list[a].y) / (list[b].t - list[a].t);
+  const end = list.length - 1;
+  if (end < 2) return 0;
+  // At the ends one side is missing. Carry the change in slope on, or a cabin
+  // at rest would seem to start with half the speed of the next sample.
+  if (i === 0) return 2 * slope(0, 1) - slope(0, 2);
+  if (i === end) return 2 * slope(end - 1, end) - slope(end - 2, end);
+  return slope(i - 1, i + 1);
+}
+
 function saveMove(move) {
-  const lines = ["time_s,target_mm,cabin_mm,motor_percent,p_percent,i_percent,d_percent"];
-  for (const s of move.samples) {
-    lines.push([s.t.toFixed(3), s.target, s.y, s.out, s.p, s.i, s.d].join(","));
-  }
+  saveCsv(`lift-move-${move.id}-${move.load}g`, [
+    ["time_s", "target_mm", "cabin_mm", "motor_percent", "p_percent", "i_percent", "d_percent",
+      "speed_mm_s", "error_mm"],
+    ...move.samples.map((s, i) => [round(s.t, 3), s.target, s.y, s.out, s.p, s.i, s.d,
+      round(speedAt(move.samples, i), 1), round(s.target - s.y, 2)]),
+  ]);
+}
+
+// -------------------------------------------------------------------- csv
+
+function round(value, digits) {
+  return value === null || value === undefined ? null : Number(value.toFixed(digits));
+}
+
+const decimalComma = () => $("csv-format").value === "comma";
+
+function cellText(value) {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  return typeof value === "number" && decimalComma() ? text.replace(".", ",") : text;
+}
+
+// Keeps trailing zeros, for the tables: 6.0 and not 6.
+function fixed(value, digits) {
+  if (value === null || value === undefined) return null;
+  const text = value.toFixed(digits).replace(/^-(0\.?0*)$/, "$1");
+  return decimalComma() ? text.replace(".", ",") : text;
+}
+
+function saveCsv(name, rows) {
+  const separator = decimalComma() ? ";" : ",";
+  const quote = (text) =>
+    text.includes(separator) || text.includes('"') ? `"${text.replaceAll('"', '""')}"` : text;
+  const text = rows.map((row) => row.map((value) => quote(cellText(value))).join(separator)).join("\r\n") + "\r\n";
+  // Excel only reads letters such as \u03c4 correctly behind a byte order mark.
+  const mark = /[^\x00-\x7f]/.test(text) ? "\ufeff" : "";
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
-  link.download = `lift-move-${move.id}.csv`;
+  link.href = URL.createObjectURL(new Blob([mark + text], { type: "text/csv" }));
+  link.download = `${name}.csv`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
+
+// ----------------------------------------------------------- report tables
+
+const SUPPLY_V = 12;
+const DUTIES = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+const MODEL_DUTIES = [40, 60, 80];
+const SETUPS = ["off", "empty", "loaded"]; // no cabin, 0 g, 100 g
+
+// Scenario, configuration, and the gains that must be zero for it.
+const TRANSIENT_ROWS = [
+  ["S1", "P saja", ["ki", "kd"]],
+  ["S1", "PD", ["ki"]],
+  ["S1", "PI", ["kd"]],
+  ["S1", "PID awal (Z-N)", []],
+  ["S1", "PID final", []],
+  ["S2", "PID final", []],
+  ["S3", "PID final", []],
+  ["S4", "PID final", []],
+  ["S5", "PID final", []],
+  ["S6", "PID final", []],
+];
+const STEP_ROWS = [["+150", 1], ["+300", 2], ["-150", -1], ["-300", -2]]; // mm, levels
+
+const NOTHING = {
+  transient: {},
+  motor: { off: {}, empty: {}, loaded: {} }, // by set-up and duty: {speed, counts, tau}
+  deadZone: {},
+  steps: {},
+  graph: {},
+  volts: {}, amps: {}, tof: {}, ruler: {}, // typed in by hand
+  countsPerTurn: 1320, // 11 pulses, 4 edges, 1:30 gearbox
+};
+const report = { ...structuredClone(NOTHING), ...store("lift.report") };
+
+function reportChanged() {
+  store("lift.report", report);
+  showReport();
+}
+
+function forget(...keys) {
+  for (const key of keys) report[key] = structuredClone(NOTHING[key]);
+}
+
+const hasAny = (...keys) => keys.some((key) => Object.keys(report[key]).length > 0);
+const orDash = (value, digits) => (value === null ? "-" : fixed(value, digits));
+const voltsAt = (duty) => (duty * SUPPLY_V) / 100;
+const blank = (count) => Array(count).fill(null);
+
+const MANUAL = {
+  volts: { min: 0, max: 15 },
+  amps: { min: 0, max: 30 },
+  tof: { min: 0, max: 2100 },
+  ruler: { min: -50, max: 2100 },
+};
+const typed = (kind, key) => ({ kind, key });
+
+// Headings and rows are the ones in the report, so they can be pasted straight in.
+const TABLES = {
+  transient: {
+    title: "Table 3.2",
+    file: "tabel-3.2-respons-transien",
+    head: () => ["Sken.", "Konfigurasi", "Kp", "Ki", "Kd", "Td (s)", "Tr (s)", "Tp (s)", "Ts (s)", "OS (mm)", "SSE (mm)"],
+    rows: () => TRANSIENT_ROWS.map(([scenario, name, zero]) => {
+      const m = report.transient[`${scenario} ${name}`];
+      if (!m) return [scenario, name, null, zero.includes("ki") ? 0 : null, zero.includes("kd") ? 0 : null, ...blank(6)];
+      return [scenario, name, m.kp, m.ki, m.kd,
+        orDash(m.delay, 2), orDash(m.rise, 2), orDash(m.peak, 2), orDash(m.settle, 2),
+        fixed(m.overshoot, 2), fixed(m.error, 2)];
+    }),
+    filled: () => hasAny("transient"),
+    clear: () => forget("transient"),
+  },
+  motor: {
+    title: "Table 3.3",
+    file: "tabel-3.3-motor-dc",
+    total: true,
+    head: () => ["Duty cycle (%)", "Tegangan hitung (V)", "Tegangan terukur (V)", "Arus maks. (A)",
+      "Kecepatan tanpa sangkar (rpm)", "Kecepatan naik, 0 g (rpm)", "Kecepatan naik, 100 g (rpm)"],
+    rows: () => [
+      ...DUTIES.map((duty) => [`${duty}%`, fixed(voltsAt(duty), 1), typed("volts", duty), typed("amps", duty),
+        ...SETUPS.map((setup) => {
+          const run = report.motor[setup][duty];
+          return run ? fixed((run.counts * 60) / report.countsPerTurn, 1) : null;
+        })]),
+      ["Zona mati (%)", ...blank(3), ...SETUPS.map((setup) => fixed(report.deadZone[setup], 1))],
+    ],
+    filled: () => hasAny("deadZone", "volts", "amps") || SETUPS.some((setup) => Object.keys(report.motor[setup]).length),
+    clear: () => forget("motor", "deadZone", "volts", "amps"),
+  },
+  model: {
+    title: "Table 3.4",
+    file: "tabel-3.4-parameter-model",
+    total: true,
+    head: () => ["Step PWM", "V (V)", "vss (mm/s)", "\u03c4 (s), saat 63,2% vss", "K = vss/V (mm/(V\u00b7s))"],
+    rows: () => {
+      const runs = MODEL_DUTIES.map((duty) => report.motor.empty[duty]);
+      const gain = (run, i) => run.speed / voltsAt(MODEL_DUTIES[i]);
+      const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+      const allMoved = runs.every((run) => run && run.tau !== null);
+      return [
+        ...runs.map((run, i) => [`${MODEL_DUTIES[i]}%`, fixed(voltsAt(MODEL_DUTIES[i]), 1),
+          ...(run ? [fixed(run.speed, 1), orDash(run.tau, 3), fixed(gain(run, i), 2)] : blank(3))]),
+        ["Rata-rata", ...blank(2),
+          ...(allMoved ? [fixed(mean(runs.map((run) => run.tau)), 3), fixed(mean(runs.map(gain)), 2)] : blank(2))],
+      ];
+    },
+    filled: () => MODEL_DUTIES.some((duty) => report.motor.empty[duty]),
+  },
+  steps: {
+    title: "Table 3.5",
+    file: "tabel-3.5-step-loop-tertutup",
+    head: () => ["Step setpoint (mm)", "Nilai target (mm)", "Terukur encoder (mm)", "Terukur VL53L0X (mm)",
+      "Terukur penggaris (mm)", "Time response (s)"],
+    rows: () => STEP_ROWS.map(([name]) => {
+      const m = report.steps[name];
+      return [name, fixed(m?.target, 1), fixed(m?.encoder, 1),
+        typed("tof", name), typed("ruler", name), m ? orDash(m.settle, 2) : null];
+    }),
+    filled: () => hasAny("steps", "tof", "ruler"),
+    clear: () => forget("steps", "tof", "ruler"),
+  },
+  graph: {
+    title: "Graph 3.3",
+    file: "grafik-3.3-dengan-dan-tanpa-beban",
+    head: () => {
+      const loaded = report.graph.loaded ? `beban ${report.graph.loaded.load} g` : "dengan beban";
+      return ["Waktu (s)", "Kecepatan tanpa beban (mm/s)", `Kecepatan ${loaded} (mm/s)`,
+        "Error tanpa beban (mm)", `Error ${loaded} (mm)`];
+    },
+    rows: () => {
+      const { empty, loaded } = report.graph;
+      const last = Math.max(...[empty, loaded].filter(Boolean).map((series) => series.points[series.points.length - 1].t));
+      const rows = [];
+      for (let i = 0; i * 0.02 <= last + 0.001; ++i) {
+        const a = empty && pointAt(empty.points, i * 0.02);
+        const b = loaded && pointAt(loaded.points, i * 0.02);
+        rows.push([round(i * 0.02, 2), round(a?.speed, 1), round(b?.speed, 1), round(a?.error, 2), round(b?.error, 2)]);
+      }
+      return rows;
+    },
+    filled: () => hasAny("graph"),
+    clear: () => forget("graph"),
+  },
+};
+
+// Both moves on one time column needs values between their own samples.
+function pointAt(points, t) {
+  const i = lowerBound(points, t - 0.001);
+  if (i === points.length) return null;
+  if (i === 0) return points[0];
+  const a = points[i - 1];
+  const b = points[i];
+  const share = Math.min(1, (t - a.t) / (b.t - a.t));
+  return { speed: a.speed + share * (b.speed - a.speed), error: a.error + share * (b.error - a.error) };
+}
+
+function reportPicker(move) {
+  const groups = { "Table 3.2": [], "Table 3.5": [], "Graph 3.3": [] };
+  if (move.mode === "step") {
+    for (const [scenario, name, zero] of TRANSIENT_ROWS) {
+      if (!zero.every((key) => move[key] === 0)) continue;
+      groups["Table 3.2"].push([`${scenario} ${name}`, () => {
+        const { kp, ki, kd, delay, rise, peak, settle, overshoot, error } = move;
+        report.transient[`${scenario} ${name}`] = { kp, ki, kd, delay, rise, peak, settle, overshoot, error };
+      }]);
+    }
+    const step = move.fromLevel && STEP_ROWS.find(([, levels]) => levels === move.level - move.fromLevel);
+    if (step) {
+      groups["Table 3.5"].push([`Step ${step[0]} mm`, () => {
+        report.steps[step[0]] = { target: move.to, encoder: move.to - move.error, settle: move.settle };
+      }]);
+    }
+  }
+  groups["Graph 3.3"].push([move.load ? `With load, ${move.load} g` : "Without load", () => {
+    report.graph[move.load ? "loaded" : "empty"] = {
+      load: move.load,
+      name: `Move to level ${move.level}, ${move.mode}, Kp ${gainText(move.kp)}, Ki ${gainText(move.ki)}, Kd ${gainText(move.kd)}`,
+      points: move.samples.map((s, i) => ({
+        t: round(s.t, 3), speed: round(speedAt(move.samples, i), 2), error: round(s.target - s.y, 2),
+      })),
+    };
+  }]);
+
+  const picker = document.createElement("select");
+  picker.setAttribute("aria-label", `Use move ${move.id} in the report`);
+  picker.append(new Option("Choose a row", ""));
+  const actions = [];
+  for (const [title, choices] of Object.entries(groups)) {
+    if (!choices.length) continue;
+    const group = document.createElement("optgroup");
+    group.label = title;
+    for (const [name, use] of choices) {
+      group.append(new Option(name, actions.length));
+      actions.push([`${title}, ${name}`, use]);
+    }
+    picker.append(group);
+  }
+  picker.onchange = () => {
+    const [place, use] = actions[Number(picker.value)];
+    picker.value = "";
+    use();
+    reportChanged();
+    notify(`Move ${move.id} is saved in ${place}.`);
+  };
+  return picker;
+}
+
+function manualInput({ kind, key }, label) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.inputMode = "decimal";
+  input.step = "any";
+  Object.assign(input, MANUAL[kind]);
+  input.setAttribute("aria-label", label);
+  input.onchange = () => {
+    if (!input.reportValidity()) return;
+    if (input.value === "") delete report[kind][key];
+    else report[kind][key] = input.valueAsNumber;
+    reportChanged();
+  };
+  return input;
+}
+
+for (const [name, table] of Object.entries(TABLES)) {
+  const element = $(`t-${name}`);
+  if (!element) continue;
+  const heads = table.head();
+  const head = element.createTHead().insertRow();
+  for (const text of heads) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = text;
+    head.append(th);
+  }
+  const body = element.createTBody();
+  // The rows are fixed, so they are made once and typing is never interrupted.
+  table.boxes = table.rows().map((cells) => {
+    const row = body.insertRow();
+    return cells.map((cell, column) => {
+      const box = document.createElement(column === 0 ? "th" : "td");
+      if (column === 0) box.scope = "row";
+      else box.dataset.label = heads[column];
+      if (cell?.kind) box.append(manualInput(cell, `${heads[column]}, ${cells[0]}`));
+      row.append(box);
+      return box;
+    });
+  });
+  if (table.total) body.lastElementChild.className = "total";
+}
+
+function showReport() {
+  for (const [name, table] of Object.entries(TABLES)) {
+    const filled = table.filled();
+    all(`[data-save="${name}"], [data-clear="${name}"]`).forEach((button) => (button.disabled = !filled));
+    if (!table.boxes) continue;
+    table.rows().forEach((cells, r) => cells.forEach((cell, c) => {
+      const box = table.boxes[r][c];
+      if (!cell?.kind) setText(box, cellText(cell));
+      else if (document.activeElement !== box.firstChild) box.firstChild.value = report[cell.kind][cell.key] ?? "";
+    }));
+  }
+  for (const [slot, id] of [["empty", "graph-empty"], ["loaded", "graph-loaded"]]) {
+    const series = report.graph[slot];
+    setText($(id), !series ? "No move chosen yet"
+      : `${series.load} g. ${series.name}. ${series.points[series.points.length - 1].t.toFixed(1)} s recorded.`);
+  }
+  if (document.activeElement !== $("counts-per-turn")) $("counts-per-turn").value = report.countsPerTurn;
+}
+
+for (const button of all("[data-save]")) {
+  const table = TABLES[button.dataset.save];
+  button.setAttribute("aria-label", `Save ${table.title} as CSV`);
+  button.onclick = () => saveCsv(table.file, [table.head(), ...table.rows().map((cells) =>
+    cells.map((cell) => (cell?.kind ? report[cell.kind][cell.key] ?? null : cell)))]);
+}
+for (const button of all("[data-clear]")) {
+  const table = TABLES[button.dataset.clear];
+  button.setAttribute("aria-label", `Clear ${table.title}`);
+  button.onclick = () => {
+    const more = table === TABLES.motor ? " Table 3.4 uses the same runs and is cleared too." : "";
+    if (!confirm(`Clear every value in ${table.title}?${more} This cannot be undone.`)) return;
+    table.clear();
+    reportChanged();
+  };
+}
+
+$("csv-format").value = store("lift.csvFormat") === "comma" ? "comma" : "point";
+$("csv-format").onchange = () => {
+  store("lift.csvFormat", $("csv-format").value);
+  showReport();
+};
+$("counts-per-turn").onchange = () => {
+  const counts = readField($("counts-per-turn"), "Counts per turn");
+  if (counts === null) return;
+  report.countsPerTurn = counts;
+  reportChanged();
+  render();
+};
+
+// -------------------------------------------------------------- motor test
+
+let testing = null; // {setup, name, going, step, steps} while this page runs a test
+let testRun = null; // samples of the last finished run
+
+const waiting = new Set(); // {ready, resolve, reject, deadline}
+
+// Resolves on the first live message for which ready() is true.
+function until(ready, seconds) {
+  return new Promise((resolve, reject) => {
+    waiting.add({ ready, resolve, reject, deadline: performance.now() + 1000 * seconds });
+  });
+}
+
+function checkWaiting() {
+  for (const entry of waiting) {
+    if (entry.ready()) {
+      waiting.delete(entry);
+      entry.resolve();
+    } else if (performance.now() > entry.deadline) {
+      waiting.delete(entry);
+      entry.reject(new Error("The lift did not react in time, so the motor test stopped."));
+    }
+  }
+}
+
+function giveUpWaiting(reason) {
+  for (const entry of waiting) entry.reject(new Error(reason));
+  waiting.clear();
+}
+
+const JOBS = [["all", "Dead zone, then 10 to 100%"], ["zone", "Dead zone only"],
+  ...DUTIES.map((duty) => [String(duty), `${duty}% only`])];
+$("test-job").append(...JOBS.map(([value, name]) => new Option(name, value)));
+
+const chosenSetup = () => document.querySelector('input[name="setup"]:checked').value;
+
+$("test-run").onclick = async () => {
+  const job = $("test-job").value;
+  const setup = chosenSetup();
+  const list = job === "all" ? ["zone", ...DUTIES] : [job === "zone" ? job : Number(job)];
+  try {
+    for (const [i, what] of list.entries()) {
+      testing = { name: what === "zone" ? "Dead zone" : `${what}% power`, step: i, steps: list.length };
+      render();
+      await measureMotor(setup, what);
+      reportChanged();
+    }
+    notify("Motor test finished. The values are in the tables.");
+  } catch (error) {
+    notify(error.message);
+  }
+  testing = null;
+  render();
+};
+
+async function measureMotor(setup, what) {
+  // Weak Wi-Fi drops samples, and a time constant needs all of them.
+  for (let tries = 0; tries < 3; ++tries) {
+    if (setup !== "off") await goToBottom();
+    await until(() => Math.abs(live.vel) < 1, 5);
+    const run = await runMotor(setup, what);
+    if (!complete(run)) continue;
+    if (what === "zone") report.deadZone[setup] = dutyAtStart(run);
+    else report.motor[setup][what] = measureStep(run);
+    return;
+  }
+  throw new Error("Too much data was lost on the way to this page. Move closer to the lift and start again.");
+}
+
+async function goToBottom() {
+  testing.going = true;
+  const before = live.noticeSeq;
+  send({ cmd: "home" });
+  await until(() => live.state === "homing" || live.noticeSeq !== before, 3);
+  await until(() => live.state !== "homing", 90);
+  if (live.noticeSeq === before || live.notice !== "homeDone") throw new Error("Motor test stopped.");
+  testing.going = false;
+}
+
+async function runMotor(setup, what) {
+  const cabin = setup !== "off";
+  const { noticeSeq: before, move: { id } } = live;
+  testRun = null;
+  send(what === "zone" ? { cmd: "deadZone", cabin } : { cmd: "motorTest", duty: what, cabin });
+  await until(() => live.move.id !== id || live.noticeSeq !== before, 3);
+  await until(() => live.state !== "motorTest" && recording === null, 30);
+  // Any other notice has already told the person what went wrong.
+  if (live.noticeSeq === before) throw new Error("Motor test stopped.");
+  if (live.notice !== "motorTestDone") throw new Error(noticeText(live.notice));
+  return testRun;
+}
+
+function complete(run) {
+  if (!run || run.samples.length < 10) return false;
+  if (Math.abs(run.samples[0].y - run.from) > 0.5) return false;
+  return run.samples.every((s, i) => i === 0 || s.t - run.samples[i - 1].t < 0.05);
+}
+
+// Steady speed is the slope of the last third. The time constant is when the
+// speed first passes 63.2% of it, counted from the moment power went on.
+function measureStep({ samples: list }) {
+  const last = list[list.length - 1];
+  const from = list[Math.floor((list.length * 2) / 3)];
+  const speed = (last.y - from.y) / (last.t - from.t);
+  const counts = speed * config.countsPerMm;
+  if (speed < 0.5) return { speed: 0, counts: 0, tau: null };
+  const goal = 0.632 * speed;
+  let slower = { t: 0, speed: 0 };
+  for (let i = 1; i < list.length; ++i) {
+    const now = { t: list[i].t, speed: speedAt(list, i) };
+    if (now.speed >= goal) {
+      const share = (goal - slower.speed) / (now.speed - slower.speed);
+      return { speed, counts, tau: slower.t + share * (now.t - slower.t) };
+    }
+    slower = now;
+  }
+  return { speed, counts, tau: null };
+}
+
+// Power was still rising while the motor picked up speed, so look back to the
+// last sample at rest.
+function dutyAtStart({ samples: list }) {
+  const lowest = Math.min(...list.map((s) => s.y));
+  return list.filter((s) => s.y <= lowest + 0.1).pop().out;
+}
+
+const SETUP_TEXT = {
+  off: "Take the cable off the drum as well, or it winds up. Each run takes 5 s, long enough to read a multimeter on the motor.",
+  empty: "Nothing in the cabin. Before each run it goes down to level 1, then it runs up and stops below level 3.",
+  loaded: "Put 100 g in the cabin. Before each run it goes down to level 1, then it runs up and stops below level 3.",
+};
+
+function renderBench(learned, busy, fault) {
+  const setup = chosenSetup();
+  const locked = setup !== "off" && !learned;
+  setText($("setup-text"), SETUP_TEXT[setup]);
+  $("test-run").disabled = !online || busy || fault || locked;
+  all('input[name="setup"], #test-job').forEach((control) => (control.disabled = testing !== null));
+  setText($("test-why"), !online ? "Connecting to the lift."
+    : testing ? "Stop, or any button on the lift, ends it."
+    : fault ? "Reset the fault first."
+    : locked ? "Learn the levels first, in Set-up, step 3."
+    : busy ? "Wait until the cabin is parked."
+    : "Keep hands and tools clear of the drum and the cabin.");
+  $("test-progress").hidden = testing === null;
+  if (testing) {
+    $("test-bar").max = testing.steps;
+    $("test-bar").value = testing.step;
+    setText($("test-step"), `${testing.name}, ${testing.step + 1} of ${testing.steps}` +
+      `${testing.going ? ". Going to level 1 first" : ""}`);
+  }
+  $("report-estimate").hidden = !(learned && !config.travelMeasured);
+  const across = learned && config.travelMeasured ? report.countsPerTurn / (config.countsPerMm * Math.PI) : null;
+  setText($("drum"), "It scales every rpm. 11 pulses \u00d7 4 \u00d7 gearbox ratio: 1320 for a 1:30 gearbox." +
+    (across ? ` With your measured travel this means a drum ${number(across, 1)} mm across. If yours is different, correct the number.` : ""));
+}
+
+all('input[name="setup"]').forEach((radio) => (radio.onchange = render));
 
 // ------------------------------------------------------------------- start
 
@@ -1206,7 +1753,8 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-applyTheme(store("lift.theme") === "dark" ? "dark" : "light");
+applyTheme(store("lift.theme") === "light" ? "light" : "dark");
+showReport();
 showPage();
 render();
 document.fonts?.ready.then(() => drawCompare());

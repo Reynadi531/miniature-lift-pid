@@ -37,8 +37,13 @@ void Display::connect() {
   address_ = 0;
   const int found = findBackpack();
   if (found == 0) return;
-  if (lcd_.begin(lift::kLcdColumns, 2) != 0) return;
+  lcd_.emplace(found, lift::kLcdColumns, 2);
+  // Takes over a second. Web page readouts pause meanwhile, the motor does not.
+  lcd_->init();
+  // The library does not report errors, so check that it is still there.
+  if (!answers(found)) return;
   address_ = found;
+  backlight_ = false;  // init() leaves it off, poll() applies the setting
   shown_ = {};
 }
 
@@ -53,12 +58,25 @@ void Display::poll(const lift::Status& status, const lift::Settings& settings) {
     return;
   }
 
+  if (settings.displayBacklight != backlight_) {
+    backlight_ = settings.displayBacklight;
+    lcd_->setBacklight(backlight_);
+  }
+
   const lift::LcdText text =
       lift::lcdText(status, settings, config::kWifiName, "192.168.4.1");
-  for (int row = 0; row < 2; ++row) {
-    if (strcmp(text.line[row], shown_.line[row]) == 0) continue;
-    lcd_.setCursor(0, row);
-    lcd_.print(text.line[row]);
+  const lift::LcdFrame frame =
+      lift::lcdFrame(text, settings.displayUpsideDown, shown_);
+  for (int i = 0; i < lift::kLcdGlyphs; ++i) {
+    if (frame.glyph[i] == shown_.glyph[i]) continue;
+    uint8_t rows[lift::kLcdGlyphRows];
+    lift::turnedGlyph(frame.glyph[i], rows);
+    lcd_->createChar(i, rows);
   }
-  shown_ = text;
+  for (int row = 0; row < 2; ++row) {
+    if (strcmp(frame.line[row], shown_.line[row]) == 0) continue;
+    lcd_->setCursor(0, row);
+    lcd_->print(frame.line[row]);
+  }
+  shown_ = frame;
 }

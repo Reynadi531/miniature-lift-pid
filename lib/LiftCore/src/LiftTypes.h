@@ -38,6 +38,9 @@ struct Settings {
 
   bool invertMotor = false;
   bool invertEncoder = false;
+
+  bool displayUpsideDown = false;
+  bool displayBacklight = true;
 };
 
 struct Limits {
@@ -55,6 +58,7 @@ constexpr Limits kMaxDutyLimits{20.0f, 100.0f};
 constexpr Limits kTravelLimits{50.0f, 2000.0f};
 constexpr Limits kTuneDutyLimits{20.0f, 100.0f};
 constexpr Limits kJogDutyLimits{10.0f, 60.0f};
+constexpr Limits kMotorTestDutyLimits{1.0f, 100.0f};
 
 struct Inputs {
   int32_t counts = 0;
@@ -76,6 +80,7 @@ enum class State : uint8_t {
   TuneApproach,
   Tuning,
   Jogging,
+  MotorTest,
   Fault,
 };
 
@@ -104,11 +109,14 @@ enum class Notice : uint8_t {
   TuneNoOscillation,
   TuneDrifted,
   RelearnNeeded,
+  MotorTestDone,
+  CabinStillOn,
+  DeadZoneNotFound,
 };
 
 struct Sample {
   uint32_t ms;
-  uint32_t moveId;  // 0 unless the PID is moving the cabin
+  uint32_t moveId;  // 0 unless a floor call or a motor test is running
   float setpoint;
   float position;
   float duty;

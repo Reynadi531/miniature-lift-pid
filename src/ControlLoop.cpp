@@ -57,6 +57,7 @@ void ControlLoop::run() {
   esp_task_wdt_add(nullptr);
   TickType_t wake = xTaskGetTickCount();
   int sinceSample = 0;
+  uint32_t lastRun = 0;
 
   for (;;) {
     vTaskDelayUntil(&wake, kPeriod);
@@ -73,6 +74,12 @@ void ControlLoop::run() {
     shared_ = now;
     portEXIT_CRITICAL(&lock_);
 
+    // The first sample of a run falls on its first tick, so the page can take it
+    // as time zero. Time constants are only a few samples long.
+    if (now.status.moveId != lastRun) {
+      lastRun = now.status.moveId;
+      sinceSample = kTicksPerSample;
+    }
     if (++sinceSample >= kTicksPerSample) {
       sinceSample = 0;
       const lift::Sample sample = lift_->sample(millis());

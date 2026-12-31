@@ -81,7 +81,7 @@ void WebPanel::onEvent(AsyncWebSocketClient* client, AwsEventType type,
   }
 }
 
-void WebPanel::poll(const ControlLoop::Snapshot& now, int lcdAddress) {
+void WebPanel::poll(int lcdAddress) {
   const uint32_t ms = millis();
   if (ms - lastCleanup_ >= 1000) {
     lastCleanup_ = ms;
@@ -94,6 +94,8 @@ void WebPanel::poll(const ControlLoop::Snapshot& now, int lcdAddress) {
   lift::Sample samples[kMaxSamples];
   const size_t count = control_.takeSamples(samples, kMaxSamples);
   if (socket_.count() == 0) return;
+  // Taken after the samples, so the status always knows the move they belong to.
+  const ControlLoop::Snapshot now = control_.snapshot();
 
   static char message[kMessageBytes];
   const bool greet = greet_.exchange(false);

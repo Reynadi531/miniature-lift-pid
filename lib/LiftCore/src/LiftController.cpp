@@ -35,6 +35,14 @@ constexpr float kWrongWayMm = 1.5f;
 
 constexpr float kTuneMaxDeviationMm = 40.0f;
 
+// Room left below level 3 when a motor test cuts the power: a fixed part, and a
+// part that grows with speed because the cabin still coasts.
+constexpr float kTestMarginMm = 10.0f;
+constexpr float kTestBrakeS = 0.15f;
+constexpr float kDeadZoneRampPerS = 5.0f;  // % duty per second
+constexpr float kDeadZoneMaxDuty = 50.0f;
+constexpr float kDeadZoneMovedMm = 0.5f;
+
 // After a stop the motor is braked this long, then the driver is switched off.
 constexpr float kBrakeBeforeReleaseS = 1.0f;
 
@@ -74,6 +82,9 @@ Drive LiftController::tick(const Inputs& raw) {
       break;
     case State::Jogging:
       duty = tickJog();
+      break;
+    case State::MotorTest:
+      duty = tickMotorTest();
       break;
   }
 
@@ -130,6 +141,7 @@ void LiftController::handleButtons() {
       case State::TuneApproach:
       case State::Tuning:
       case State::Jogging:
+      case State::MotorTest:
         stop();
         return;
       default:
@@ -210,6 +222,14 @@ void LiftController::jog(float duty) {
   jogAge_ = 0.0f;
 }
 
+void LiftController::testMotor(float duty, bool cabinOn) {
+  beginMotorTest(kMotorTestDutyLimits.clamp(duty), false, cabinOn);
+}
+
+void LiftController::findDeadZone(bool cabinOn) {
+  beginMotorTest(0.0f, true, cabinOn);
+}
+
 void LiftController::clearFault() {
   if (status_.state != State::Fault) return;
   status_.fault = Fault::None;
@@ -260,6 +280,12 @@ void LiftController::setWiring(bool invertMotor, bool invertEncoder) {
   resync_ = true;
   settingsChanged();
   if (hadFloors) raise(Notice::RelearnNeeded);
+}
+
+void LiftController::setDisplay(bool upsideDown, bool backlight) {
+  settings_.displayUpsideDown = upsideDown;
+  settings_.displayBacklight = backlight;
+  settingsChanged();
 }
 
 // ------------------------------------------------------- homing and learning
@@ -391,6 +417,7 @@ void LiftController::beginMove(int floor) {
   enter(State::Moving);
   status_.targetFloor = floor;
   ++status_.moveId;
+  status_.openLoop = false;
   status_.moveFrom = status_.position;
   status_.moveTo = status_.floorMm[floor - 1];
   profile_.reset(status_.position);
@@ -472,7 +499,8 @@ bool LiftController::positionPlausible() {
     // Overshoot ends beyond the target. Leaving through the other end means the
     // motor ran backwards, and lower gains would not help.
     const float distance = status_.moveTo - status_.moveFrom;
-    const bool backwards = status_.state == State::Moving &&
+    const bool backwards = (status_.state == State::Moving ||
+                            status_.state == State::MotorTest) &&
                            ((belowEnd && distance > 0.0f) ||
                             (aboveEnd && distance < 0.0f));
     trip(backwards ? Fault::WrongDirection : Fault::Overtravel);
@@ -544,6 +572,79 @@ float LiftController::tickJog() {
   return jogDuty_;
 }
 
+// --------------------------------------------------------------- motor test
+
+void LiftController::beginMotorTest(float duty, bool ramp, bool cabinOn) {
+  if (!ready()) return;
+  if (cabinOn && !settings_.floorsLearned) {
+    raise(Notice::LearnFirst);
+    return;
+  }
+  if (cabinOn && !status_.homed) {
+    raise(Notice::HomeFirst);
+    return;
+  }
+  // At level 3 no switch would change on the way into the frame.
+  if (!cabinOn && inputs_.limit[kFloorCount - 1]) {
+    raise(Notice::CabinStillOn);
+    return;
+  }
+  // The time constant is read from the first tick, so the guard must not hold
+  // the motor back because it last ran the other way.
+  if (status_.duty == 0.0f && fabsf(status_.velocity) < kSettleSpeedMmS) {
+    guard_.reset();
+  }
+  enter(State::MotorTest);
+  testDuty_ = duty;
+  testRamp_ = ramp;
+  testCabinOn_ = cabinOn;
+  for (int i = 0; i < kFloorCount; ++i) testLimits_[i] = inputs_.limit[i];
+  ++status_.moveId;
+  status_.openLoop = true;
+  status_.moveFrom = status_.position;
+  status_.moveTo = status_.floorMm[kFloorCount - 1];
+  // The drum turns without the cabin, so the count no longer says where it is.
+  if (!cabinOn) status_.homed = false;
+}
+
+float LiftController::tickMotorTest() {
+  bool done = false;
+  if (testCabinOn_) {
+    if (!positionPlausible()) return 0.0f;
+    const float room = status_.floorMm[kFloorCount - 1] - status_.position;
+    const float coast = fmaxf(status_.velocity, 0.0f) * kTestBrakeS;
+    done = inputs_.limit[2] || room < kTestMarginMm + coast;
+  } else {
+    // Nothing should touch the switches now. If one changes, the cabin is still
+    // on the cable and nothing else would stop it at the frame.
+    for (int i = 0; i < kFloorCount; ++i) {
+      if (inputs_.limit[i] == testLimits_[i]) continue;
+      enter(State::Idle);
+      raise(Notice::CabinStillOn);
+      return 0.0f;
+    }
+  }
+
+  if (testRamp_) {
+    testDuty_ = kDeadZoneRampPerS * stateTime_;
+    done = done || status_.position - status_.moveFrom >= kDeadZoneMovedMm;
+    if (!done && testDuty_ > kDeadZoneMaxDuty) {
+      enter(State::Idle);
+      raise(Notice::DeadZoneNotFound);
+      return 0.0f;
+    }
+  } else {
+    done = done || stateTime_ > kMotorTestS;
+  }
+  if (done) {
+    enter(State::Idle);
+    raise(Notice::MotorTestDone);
+    return 0.0f;
+  }
+  watchMotor(testDuty_, kStallDuty);
+  return testDuty_;
+}
+
 // ------------------------------------------------------------------ helpers
 
 bool LiftController::inMotion() const {
@@ -554,6 +655,7 @@ bool LiftController::inMotion() const {
     case State::TuneApproach:
     case State::Tuning:
     case State::Jogging:
+    case State::MotorTest:
       return true;
     default:
       return false;
@@ -651,8 +753,10 @@ Sample LiftController::sample(uint32_t ms) const {
   const bool controlled =
       status_.state == State::Moving || status_.state == State::Holding ||
       status_.state == State::TuneApproach || status_.state == State::Tuning;
+  const bool running =
+      status_.state == State::Moving || status_.state == State::MotorTest;
   return Sample{ms,
-                status_.state == State::Moving ? status_.moveId : 0,
+                running ? status_.moveId : 0,
                 controlled ? setpoint_ : status_.position,
                 status_.position,
                 status_.duty,

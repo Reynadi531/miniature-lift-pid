@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,10 +14,11 @@
   <h1>Miniature lift</h1>
   <nav aria-label="Pages">
     <a href="#run" id="nav-run">Run</a>
+    <a href="#report" id="nav-report">Report</a>
     <a href="#setup" id="nav-setup">Set-up</a>
   </nav>
   <p id="link" class="link" role="status">Connecting</p>
-  <button type="button" id="theme" class="quiet">Dark colours</button>
+  <button type="button" id="theme" class="quiet">Light colours</button>
   <button type="button" id="stop" class="stop" title="Keyboard: Esc">Stop</button>
 </header>
 
@@ -150,6 +151,7 @@
   <section class="moves" aria-labelledby="h-moves">
     <div class="graph-head">
       <h2 id="h-moves">Compare moves</h2>
+      <label class="inline">Load in the cabin <span class="number"><input id="load" type="number" inputmode="numeric" min="0" max="5000" step="any" value="0"> g</span></label>
       <button type="button" id="moves-clear" disabled>Clear list</button>
     </div>
     <p id="moves-empty" class="empty-note">No moves yet. Call a level and its response appears here, so you can change a gain, call again and compare.</p>
@@ -162,13 +164,106 @@
           <tr>
             <th scope="col">Show</th><th scope="col">Move</th><th scope="col">Gains Kp / Ki / Kd</th>
             <th scope="col">Rise time</th><th scope="col">Overshoot</th><th scope="col">Settling time</th>
-            <th scope="col">Final error</th><th scope="col">Data</th>
+            <th scope="col">Final error</th><th scope="col">Data</th><th scope="col">Report</th>
           </tr>
         </thead>
         <tbody id="moves-rows"></tbody>
       </table>
       <p class="hint">Rise time is from 10% to 90% of the distance. Settling time is until the cabin stays within 2% of it. Up to three moves can be shown together.</p>
+      <p class="hint">Choose where a move belongs under Report, then save the tables on the <a href="#report">Report page</a>. Tables 3.2 and 3.5 only take moves made with the Step target.</p>
     </div>
+  </section>
+</div>
+
+<div id="report" class="page" hidden>
+  <div class="report-head">
+    <p>Each table saves with the columns and headings of the report. Values stay in this browser until you clear them.</p>
+    <label class="inline">Numbers in CSV
+      <select id="csv-format">
+        <option value="point">1.5 (commas between columns)</option>
+        <option value="comma">1,5 (semicolons, for Indonesian Excel)</option>
+      </select>
+    </label>
+  </div>
+  <p id="report-estimate" class="message" hidden>Every mm value is an estimate until you enter the real travel in Set-up, step 4. Do that before you measure.</p>
+
+  <section class="sheet" aria-labelledby="h-transient">
+    <div class="graph-head">
+      <h2 id="h-transient">Table 3.2: transient response</h2>
+      <button type="button" class="quiet" data-clear="transient">Clear</button>
+      <button type="button" class="main" data-save="transient">Save CSV</button>
+    </div>
+    <div class="scroll"><table id="t-transient" lang="id"></table></div>
+    <p class="hint">Set the gains on the <a href="#run">Run page</a>, call a level, then choose the row under Report in its list of moves. Td is the time to 50% of the distance. A dash means it did not happen: no overshoot, so no peak time, or the cabin never settled.</p>
+  </section>
+
+  <div class="bench">
+    <section class="sheet" aria-labelledby="h-motor">
+      <div class="graph-head">
+        <h2 id="h-motor">Table 3.3: motor against duty cycle</h2>
+        <button type="button" class="quiet" data-clear="motor">Clear</button>
+        <button type="button" class="main" data-save="motor">Save CSV</button>
+      </div>
+      <div class="scroll"><table id="t-motor" lang="id"></table></div>
+      <p class="hint">Type the voltage and current you read on the multimeter. The lift has no current sensor. The last row is the lowest duty cycle that starts the motor.</p>
+    </section>
+
+    <section class="sheet" aria-labelledby="h-model">
+      <div class="graph-head">
+        <h2 id="h-model">Table 3.4: model from the open-loop step</h2>
+        <button type="button" class="main" data-save="model">Save CSV</button>
+      </div>
+      <div class="scroll"><table id="t-model" lang="id"></table></div>
+      <p class="hint">Uses the empty cabin runs of Table 3.3 at 40, 60 and 80%, with V as duty cycle times 12 V.</p>
+    </section>
+
+    <section class="plate box" aria-labelledby="h-bench">
+      <h2 id="h-bench">Motor test</h2>
+      <p>Runs the motor up without the PID and measures it with the encoder. Fills Tables 3.3 and 3.4.</p>
+      <fieldset class="choice three">
+        <legend>On the cable</legend>
+        <label><input type="radio" name="setup" value="off"><span>No cabin</span></label>
+        <label><input type="radio" name="setup" value="empty" checked><span>0 g</span></label>
+        <label><input type="radio" name="setup" value="loaded"><span>100 g</span></label>
+      </fieldset>
+      <p id="setup-text"></p>
+      <label class="stack">Test
+        <select id="test-job"></select>
+      </label>
+      <button type="button" id="test-run" class="main">Start motor test</button>
+      <p id="test-why" class="hint"></p>
+      <div id="test-progress" hidden>
+        <progress id="test-bar" value="0" aria-label="Motor test progress"></progress>
+        <p id="test-step" role="status"></p>
+      </div>
+      <label class="stack">Encoder counts per drum turn
+        <span class="number"><input id="counts-per-turn" type="number" inputmode="decimal" min="4" max="100000" step="any"></span>
+      </label>
+      <p id="drum"></p>
+    </section>
+  </div>
+
+  <section class="sheet" aria-labelledby="h-steps">
+    <div class="graph-head">
+      <h2 id="h-steps">Table 3.5: closed-loop step</h2>
+      <button type="button" class="quiet" data-clear="steps">Clear</button>
+      <button type="button" class="main" data-save="steps">Save CSV</button>
+    </div>
+    <div class="scroll"><table id="t-steps" lang="id"></table></div>
+    <p class="hint">150 mm is one level and 300 mm is two. Heights are above level 1. Time response is the settling time. Type the VL53L0X and ruler heights.</p>
+  </section>
+
+  <section class="sheet" aria-labelledby="h-graph">
+    <div class="graph-head">
+      <h2 id="h-graph">Graph 3.3: with and without load</h2>
+      <button type="button" class="quiet" data-clear="graph">Clear</button>
+      <button type="button" class="main" data-save="graph">Save CSV</button>
+    </div>
+    <dl class="slots">
+      <div><dt>Without load</dt><dd id="graph-empty"></dd></div>
+      <div><dt>With load</dt><dd id="graph-loaded"></dd></div>
+    </dl>
+    <p class="hint">Saves speed and error over time for both moves, side by side on one time column. Use the same level and gains for both. Current over time needs an INA219, which this lift does not have.</p>
   </section>
 </div>
 
@@ -179,6 +274,8 @@
       <p>Press each one by hand. A broken wire looks the same as a switch nobody is pressing, so trust only the ones that have reacted.</p>
       <ul id="inputs" class="inputs"></ul>
       <p id="lcd"></p>
+      <label class="switch"><input type="checkbox" id="lcd-turned"> Display mounted upside down</label>
+      <label class="switch"><input type="checkbox" id="lcd-light"> Display backlight on</label>
     </li>
     <li>
       <h2>Check the motor and encoder</h2>

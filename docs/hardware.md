@@ -116,6 +116,10 @@ The LCD connects directly to the ESP32, so it must run from 3.3 V and have onboa
 
 With a PCF8574 backpack, the I2C address is usually `0x27` or `0x3F`. If the backlight is on but no text appears, adjust the contrast potentiometer on the backpack.
 
+The LCD may be mounted upside down. Tick **Display mounted upside down** on the Set-up page to turn the text. The LCD has no command for this and holds only 8 custom characters, so the firmware turns the letters itself. Screens that need more than 8 are shown in capitals, and a few characters may look slightly different.
+
+**Display backlight on**, on the same page, switches the backlight through the backpack. This needs the backpack's backlight jumper in place. Contrast cannot be set from the page, because it comes from the potentiometer and not from the ESP32.
+
 ## Limit switches (J5, J6, J7)
 
 | Connector | Level | `NO` (signal) | `COM` | `NC` |

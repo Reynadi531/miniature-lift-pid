@@ -18,6 +18,7 @@ const char* name(State state) {
     case State::TuneApproach: return "tuneApproach";
     case State::Tuning: return "tuning";
     case State::Jogging: return "jogging";
+    case State::MotorTest: return "motorTest";
     case State::Fault: return "fault";
   }
   return "";
@@ -51,6 +52,9 @@ const char* name(Notice notice) {
     case Notice::TuneNoOscillation: return "tuneNoOscillation";
     case Notice::TuneDrifted: return "tuneDrifted";
     case Notice::RelearnNeeded: return "relearnNeeded";
+    case Notice::MotorTestDone: return "motorTestDone";
+    case Notice::CabinStillOn: return "cabinStillOn";
+    case Notice::DeadZoneNotFound: return "deadZoneNotFound";
   }
   return "";
 }
@@ -149,6 +153,22 @@ const char* parseCommand(const char* json, size_t length, Command& out) {
     }
     c.invertMotor = doc["invertMotor"];
     c.invertEncoder = doc["invertEncoder"];
+  } else if (!strcmp(cmd, "display")) {
+    c.type = Command::Type::SetDisplay;
+    if (!doc["upsideDown"].is<bool>() || !doc["backlight"].is<bool>()) {
+      return "Display direction and backlight are missing.";
+    }
+    c.upsideDown = doc["upsideDown"];
+    c.backlight = doc["backlight"];
+  } else if (!strcmp(cmd, "motorTest") || !strcmp(cmd, "deadZone")) {
+    const bool ramp = !strcmp(cmd, "deadZone");
+    c.type = ramp ? Command::Type::FindDeadZone : Command::Type::TestMotor;
+    if (!ramp && !readNumber(doc["duty"], c.value)) {
+      return "Motor power is missing.";
+    }
+    // No default: a wrong guess would run the cabin into the frame.
+    if (!doc["cabin"].is<bool>()) return "Say if the cabin is on the cable.";
+    c.cabinOn = doc["cabin"];
   } else {
     return "Unknown command.";
   }
@@ -174,6 +194,11 @@ void apply(const Command& c, LiftController& lift) {
     case Command::Type::SetWiring:
       lift.setWiring(c.invertMotor, c.invertEncoder);
       break;
+    case Command::Type::SetDisplay:
+      lift.setDisplay(c.upsideDown, c.backlight);
+      break;
+    case Command::Type::TestMotor: lift.testMotor(c.value, c.cabinOn); break;
+    case Command::Type::FindDeadZone: lift.findDeadZone(c.cabinOn); break;
   }
 }
 
@@ -193,6 +218,8 @@ size_t writeConfig(const Settings& s, const Status& status, char* out,
   doc["learned"] = s.floorsLearned;
   doc["invertMotor"] = s.invertMotor;
   doc["invertEncoder"] = s.invertEncoder;
+  doc["displayUpsideDown"] = s.displayUpsideDown;
+  doc["displayBacklight"] = s.displayBacklight;
   doc["countsPerMm"] = rounded(status.countsPerMm, 2);
   JsonArray floors = doc["floors"].to<JsonArray>();
   for (float mm : status.floorMm) floors.add(rounded(mm, 1));
@@ -245,6 +272,7 @@ size_t writeLive(const Status& s, const Sample* samples, size_t count,
   move["id"] = s.moveId;
   move["from"] = rounded(s.moveFrom, 2);
   move["to"] = rounded(s.moveTo, 2);
+  move["openLoop"] = s.openLoop;
   JsonArray list = doc["samples"].to<JsonArray>();
   for (size_t i = 0; i < count; ++i) {
     const Sample& p = samples[i];

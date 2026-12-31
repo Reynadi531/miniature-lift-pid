@@ -20,11 +20,15 @@ struct Command {
     SetMotion,
     SetTravel,
     SetWiring,
+    SetDisplay,
+    TestMotor,
+    FindDeadZone,
   };
 
   Type type = Type::Stop;
   int floor = 0;
-  float value = 0.0f;  // duty for Tune and Jog, millimetres for SetTravel
+  // Duty for Tune, Jog and TestMotor, millimetres for SetTravel.
+  float value = 0.0f;
   Gains gains{0.0f, 0.0f, 0.0f};
   MoveMode mode = MoveMode::Step;
   float speedMmS = 0.0f;
@@ -32,6 +36,9 @@ struct Command {
   float maxDuty = 0.0f;
   bool invertMotor = false;
   bool invertEncoder = false;
+  bool upsideDown = false;
+  bool backlight = true;
+  bool cabinOn = true;
 };
 
 // Returns nullptr on success, or a sentence explaining what was wrong.

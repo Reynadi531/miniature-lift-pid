@@ -13,7 +13,7 @@ class WebPanel {
       : control_(control), server_(80), socket_("/ws") {}
 
   void begin();
-  void poll(const ControlLoop::Snapshot& now, int lcdAddress);
+  void poll(int lcdAddress);
 
  private:
   void onEvent(AsyncWebSocketClient* client, AwsEventType type, void* arg,

@@ -423,6 +423,145 @@ void test_tuning_needs_a_known_position() {
   ASSERT_NOTICE(HomeFirst, rig);
 }
 
+// -------------------------------------------------------------- motor test
+
+Rig at_level_1(SimulatedLift s = SimulatedLift()) {
+  Rig rig(s);
+  TEST_ASSERT_TRUE(rig.learn());
+  rig.control.home();
+  TEST_ASSERT_TRUE(rig.runUntil(State::Idle, 60.0f));
+  rig.run(0.5f);  // the page waits for a standstill too
+  return rig;
+}
+
+// No cabin: nothing weighs on the cable, reaches a switch or hits the frame.
+SimulatedLift bare_motor() {
+  SimulatedLift s;
+  s.gravity = 0.0f;
+  s.top = 5000.0f;
+  for (bool& broken : s.switchBroken) broken = true;
+  return s;
+}
+
+void test_motor_test_runs_at_a_fixed_duty_from_the_first_tick() {
+  Rig rig = at_level_1();
+  rig.control.testMotor(40.0f, true);
+  rig.tick();
+  ASSERT_STATE(MotorTest, rig);
+  TEST_ASSERT_EQUAL_FLOAT(40.0f, rig.drive.duty);
+  TEST_ASSERT_EQUAL_UINT32(rig.control.status().moveId,
+                           rig.control.sample(0).moveId);
+  TEST_ASSERT_TRUE(rig.control.status().openLoop);
+  rig.run(1.0f);
+  TEST_ASSERT_EQUAL_FLOAT(40.0f, rig.drive.duty);
+  // Simulated plant: 0.95 mm/s per % above 6 % gravity and 9 % friction.
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 23.75f, rig.control.status().velocity);
+  TEST_ASSERT_TRUE(rig.runUntil(State::Idle, 6.0f));
+  ASSERT_NOTICE(MotorTestDone, rig);
+  TEST_ASSERT_TRUE(rig.call(2));
+  TEST_ASSERT_FALSE(rig.control.status().openLoop);
+}
+
+void test_motor_test_stops_below_level_3_on_every_motor() {
+  for (float topSpeed : {40.0f, 95.0f, 200.0f, 320.0f}) {
+    for (float timeConstant : {0.05f, 0.12f}) {
+      SimulatedLift s;
+      s.topSpeed = topSpeed;
+      s.timeConstant = timeConstant;
+      Rig rig = at_level_1(s);
+      rig.highest = rig.sim.y;
+      rig.control.testMotor(100.0f, true);
+      TEST_ASSERT_TRUE(rig.runUntil(State::Idle, 6.0f));
+      rig.run(1.0f);
+      ASSERT_NOTICE(MotorTestDone, rig);
+      TEST_ASSERT_TRUE(rig.highest > 150.0f);
+      TEST_ASSERT_TRUE(rig.highest < rig.sim.top);
+    }
+  }
+}
+
+void test_motor_test_with_cabin_needs_a_known_position() {
+  Rig rig;
+  rig.control.testMotor(40.0f, true);
+  ASSERT_STATE(Idle, rig);
+  ASSERT_NOTICE(LearnFirst, rig);
+  TEST_ASSERT_TRUE(rig.learn());
+  Rig restarted(rig.sim, rig.control.settings());
+  restarted.control.findDeadZone(true);
+  ASSERT_STATE(Idle, restarted);
+  ASSERT_NOTICE(HomeFirst, restarted);
+}
+
+void test_motor_test_without_cabin_works_before_set_up() {
+  Rig rig(bare_motor());
+  rig.control.testMotor(100.0f, false);
+  TEST_ASSERT_TRUE(rig.runUntil(State::Idle, 6.0f));
+  ASSERT_NOTICE(MotorTestDone, rig);
+  TEST_ASSERT_TRUE(rig.sim.y > 400.0f);
+  TEST_ASSERT_FALSE(rig.control.status().homed);
+}
+
+void test_forgotten_cabin_ends_the_test_at_the_first_switch() {
+  Rig rig = at_level_1();
+  rig.highest = rig.sim.y;
+  rig.control.testMotor(100.0f, false);
+  TEST_ASSERT_TRUE(rig.runUntil(State::Idle, 6.0f));
+  rig.run(1.0f);
+  ASSERT_NOTICE(CabinStillOn, rig);
+  TEST_ASSERT_TRUE(rig.highest < 20.0f);
+}
+
+void test_forgotten_cabin_at_level_3_is_not_driven_into_the_frame() {
+  Rig rig;
+  TEST_ASSERT_TRUE(rig.learn());  // ends at level 3
+  rig.run(0.5f);
+  const float parked = rig.sim.y;
+  rig.control.testMotor(100.0f, false);
+  ASSERT_STATE(Idle, rig);
+  ASSERT_NOTICE(CabinStillOn, rig);
+  rig.run(1.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, parked, rig.sim.y);
+}
+
+void test_dead_zone_is_where_the_cabin_starts_to_move() {
+  Rig rig = at_level_1();
+  rig.control.findDeadZone(true);
+  float duty = 0.0f;
+  while (rig.state() == State::MotorTest) {
+    duty = rig.drive.duty;
+    rig.tick();
+  }
+  ASSERT_NOTICE(MotorTestDone, rig);
+  // Simulated plant: 14 % stiction plus 6 % gravity.
+  TEST_ASSERT_FLOAT_WITHIN(2.0f, 20.0f, duty);
+}
+
+void test_dead_zone_search_gives_up() {
+  SimulatedLift s = bare_motor();
+  s.powerOff = true;
+  Rig rig(s);
+  rig.control.findDeadZone(false);
+  TEST_ASSERT_TRUE(rig.runUntil(State::Idle, 12.0f));
+  ASSERT_NOTICE(DeadZoneNotFound, rig);
+}
+
+void test_any_button_stops_a_motor_test() {
+  Rig rig = at_level_1();
+  rig.control.testMotor(40.0f, true);
+  rig.run(0.5f);
+  rig.press(2);
+  ASSERT_STATE(Idle, rig);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, rig.drive.duty);
+}
+
+void test_motor_test_the_wrong_way_is_a_fault() {
+  Rig rig = at_level_1();
+  rig.sim.motorReversed = true;
+  rig.control.testMotor(40.0f, true);
+  TEST_ASSERT_FALSE(rig.runUntil(State::Idle, 6.0f));
+  ASSERT_FAULT(WrongDirection, rig);
+}
+
 // The driver rule that matters most: never reverse a turning motor.
 void test_motor_is_never_reversed_at_speed() {
   Rig rig;
@@ -451,6 +590,11 @@ void test_motor_is_never_reversed_at_speed() {
   rig.control.stop();
   rig.control.startTune(60.0f);
   check(15.0f);
+  rig.control.goToFloor(1);
+  check(0.3f);
+  rig.control.stop();
+  rig.control.testMotor(60.0f, true);
+  check(3.0f);
 }
 
 int main() {
@@ -489,6 +633,16 @@ int main() {
   RUN_TEST(test_auto_tune_stays_away_from_the_switches);
   RUN_TEST(test_any_button_stops_tuning);
   RUN_TEST(test_tuning_needs_a_known_position);
+  RUN_TEST(test_motor_test_runs_at_a_fixed_duty_from_the_first_tick);
+  RUN_TEST(test_motor_test_stops_below_level_3_on_every_motor);
+  RUN_TEST(test_motor_test_with_cabin_needs_a_known_position);
+  RUN_TEST(test_motor_test_without_cabin_works_before_set_up);
+  RUN_TEST(test_forgotten_cabin_ends_the_test_at_the_first_switch);
+  RUN_TEST(test_forgotten_cabin_at_level_3_is_not_driven_into_the_frame);
+  RUN_TEST(test_dead_zone_is_where_the_cabin_starts_to_move);
+  RUN_TEST(test_dead_zone_search_gives_up);
+  RUN_TEST(test_any_button_stops_a_motor_test);
+  RUN_TEST(test_motor_test_the_wrong_way_is_a_fault);
   RUN_TEST(test_motor_is_never_reversed_at_speed);
   return UNITY_END();
 }

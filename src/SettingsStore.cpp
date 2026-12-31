@@ -30,6 +30,8 @@ lift::Settings SettingsStore::load() {
   s.topCounts = p.getInt("top", s.topCounts);
   s.invertMotor = p.getBool("invMotor", s.invertMotor);
   s.invertEncoder = p.getBool("invEncoder", s.invertEncoder);
+  s.displayUpsideDown = p.getBool("lcdTurned", s.displayUpsideDown);
+  s.displayBacklight = p.getBool("lcdLight", s.displayBacklight);
   p.end();
   return s;
 }
@@ -52,6 +54,8 @@ void SettingsStore::poll(const lift::Settings& s, const lift::Status& status) {
   p.putInt("top", s.topCounts);
   p.putBool("invMotor", s.invertMotor);
   p.putBool("invEncoder", s.invertEncoder);
+  p.putBool("lcdTurned", s.displayUpsideDown);
+  p.putBool("lcdLight", s.displayBacklight);
   p.end();
   savedRev_ = status.settingsRev;
 }
